@@ -85,6 +85,13 @@ public class MainActivity extends Activity implements PlayerService.Listener {
     private TextView posLabel, durLabel, playButton, queueHint;
     private boolean seeking = false;
     private String shownSongKey = "";
+    private List<Lyrics.Line> currentLyrics = new ArrayList<>();
+    private String lyricsSongKey = "";
+    private final Map<String, List<Lyrics.Line>> lyricsCache =
+        Collections.synchronizedMap(new HashMap<>());
+    private ListView lyricsListView;
+    private LyricsAdapter lyricsAdapter;
+    private int lastLyricIndex = -2;
 
     private static final int[][] PALETTES = {
         {0xFF5B6B82, 0xFF39445A}, // slate blue (video first song)
@@ -340,6 +347,10 @@ public class MainActivity extends Activity implements PlayerService.Listener {
         // Meta lines where the video shows 作词/作曲
         albumLine = text("专辑：—", 14, 0xCCFFFFFF, false);
         formatLine = text("本地音乐 · 上滑下一首，下滑上一首", 14, 0x99FFFFFF, false);
+        formatLine.setSingleLine(true);
+        formatLine.setEllipsize(TextUtils.TruncateAt.END);
+        formatLine.setPadding(0, dp(2), 0, dp(2));
+        formatLine.setOnClickListener(v -> showLyricsPage());
         playerPage.addView(albumLine);
         playerPage.addView(formatLine);
 
@@ -377,9 +388,9 @@ public class MainActivity extends Activity implements PlayerService.Listener {
         TextView fxBtn = actionButton("全景声");
         fxBtn.setOnClickListener(v -> showEffectsPage());
         actions.addView(fxBtn);
-        TextView sleepBtn = actionButton("定时关闭");
-        sleepBtn.setOnClickListener(v -> showSleepDialog());
-        actions.addView(sleepBtn);
+        TextView lyricsBtn = actionButton("歌词");
+        lyricsBtn.setOnClickListener(v -> showLyricsPage());
+        actions.addView(lyricsBtn);
         actions.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
         TextView moreBtn = actionButton("⋯");
         moreBtn.setTextSize(22);
@@ -627,6 +638,7 @@ public class MainActivity extends Activity implements PlayerService.Listener {
                 if (dur > 0) seekBar.setProgress((int) (pos * 1000L / dur));
                 posLabel.setText(Song.fmtTime(pos));
             }
+            updateLyricLine();
             handler.postDelayed(this, 500);
         }
     };
@@ -665,6 +677,146 @@ public class MainActivity extends Activity implements PlayerService.Listener {
             shownSongKey = song.key();
             applyPalette(song.key().hashCode());
             loadCover(song);
+            loadLyrics(song);
+        }
+        updateLyricLine();
+    }
+
+    // ---------- lyrics ----------
+    private void loadLyrics(final Song song) {
+        lyricsSongKey = song.key();
+        lastLyricIndex = -2;
+        List<Lyrics.Line> cached = lyricsCache.get(song.key());
+        if (cached != null) {
+            currentLyrics = cached;
+            updateLyricLine();
+            return;
+        }
+        currentLyrics = new ArrayList<>();
+        new Thread(() -> {
+            List<Lyrics.Line> lines = Lyrics.load(this, song);
+            lyricsCache.put(song.key(), lines);
+            runOnUiThread(() -> {
+                if (song.key().equals(lyricsSongKey)) {
+                    currentLyrics = lines;
+                    lastLyricIndex = -2;
+                    updateLyricLine();
+                    if (lyricsAdapter != null) lyricsAdapter.notifyDataSetChanged();
+                }
+            });
+        }).start();
+    }
+
+    private void updateLyricLine() {
+        if (formatLine == null) return;
+        int idx = currentLyrics.isEmpty() || service == null ? -1
+            : Lyrics.currentIndex(currentLyrics, service.positionMs());
+        if (idx == lastLyricIndex) return;
+        lastLyricIndex = idx;
+        if (idx >= 0 && !currentLyrics.get(idx).text.isEmpty()) {
+            formatLine.setText(currentLyrics.get(idx).text);
+            formatLine.setTextColor(0xFF7EE787);
+        } else if (service != null && service.current() != null) {
+            Song song = service.current();
+            String folder = song.folder.isEmpty() ? "本地文件" : song.folder;
+            formatLine.setText(folder + " · " + song.formatTag()
+                + (currentLyrics.isEmpty() ? "" : " · 点这里看歌词"));
+            formatLine.setTextColor(0x99FFFFFF);
+        }
+        if (lyricsAdapter != null && lyricsListView != null) {
+            lyricsAdapter.setCurrent(idx);
+            if (idx >= 0) {
+                int h = lyricsListView.getHeight();
+                lyricsListView.smoothScrollToPositionFromTop(idx, h > 0 ? h / 2 - dp(30) : 0);
+            }
+        }
+    }
+
+    private void showLyricsPage() {
+        Song song = service == null ? null : service.current();
+        if (song != null && !song.key().equals(lyricsSongKey)) loadLyrics(song);
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setBackgroundColor(0xF71E2129);
+        page.setPadding(dp(18), dp(16), dp(18), dp(10));
+
+        LinearLayout head = new LinearLayout(this);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        TextView back = text("‹ 返回", 16, Color.WHITE, false);
+        back.setPadding(0, dp(8), dp(16), dp(8));
+        back.setOnClickListener(v -> closeOverlay());
+        head.addView(back);
+        head.addView(text("歌词", 20, Color.WHITE, true),
+            new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        page.addView(head);
+
+        TextView title = text(song == null ? "还没有在播的歌" : song.title, 20, Color.WHITE, true);
+        title.setGravity(Gravity.CENTER);
+        title.setPadding(0, dp(8), 0, 0);
+        page.addView(title);
+        TextView artist = text(song == null ? "" : song.artist, 14, 0xAAFFFFFF, false);
+        artist.setGravity(Gravity.CENTER);
+        artist.setPadding(0, dp(2), 0, dp(10));
+        page.addView(artist);
+
+        if (currentLyrics.isEmpty()) {
+            TextView empty = text("这首歌没有内嵌歌词。\n\nFLAC、MP3、M4A 文件里如果嵌了歌词"
+                + "（带时间轴的 LRC 格式最好），这里会自动显示并跟着唱滚动。",
+                15, 0xAAFFFFFF, false);
+            empty.setGravity(Gravity.CENTER);
+            empty.setPadding(dp(24), dp(60), dp(24), 0);
+            empty.setLineSpacing(dp(4), 1f);
+            page.addView(empty);
+        } else {
+            lyricsAdapter = new LyricsAdapter(currentLyrics);
+            lyricsListView = new ListView(this);
+            lyricsListView.setDivider(null);
+            lyricsListView.setVerticalScrollBarEnabled(false);
+            lyricsListView.setAdapter(lyricsAdapter);
+            lyricsListView.setOnItemClickListener((parent, view, pos, id) -> {
+                Lyrics.Line line = currentLyrics.get(pos);
+                if (line.timeMs >= 0 && service != null) service.seekTo((int) line.timeMs);
+            });
+            page.addView(lyricsListView, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+            lastLyricIndex = -2;
+            lyricsListView.post(this::updateLyricLine);
+        }
+        showOverlay(page);
+    }
+
+    private class LyricsAdapter extends BaseAdapter {
+        private final List<Lyrics.Line> lines;
+        private int current = -1;
+        LyricsAdapter(List<Lyrics.Line> lines) { this.lines = lines; }
+        void setCurrent(int idx) {
+            if (idx != current) { current = idx; notifyDataSetChanged(); }
+        }
+        @Override public int getCount() { return lines.size(); }
+        @Override public Object getItem(int pos) { return lines.get(pos); }
+        @Override public long getItemId(int pos) { return pos; }
+        @Override public View getView(int pos, View convertView, ViewGroup parent) {
+            TextView tv;
+            if (convertView instanceof TextView) {
+                tv = (TextView) convertView;
+            } else {
+                tv = new TextView(MainActivity.this);
+                tv.setGravity(Gravity.CENTER);
+                tv.setPadding(dp(28), dp(9), dp(28), dp(9));
+                tv.setLineSpacing(dp(2), 1f);
+            }
+            String text = lines.get(pos).text;
+            tv.setText(text.isEmpty() ? "♪" : text);
+            if (pos == current) {
+                tv.setTextColor(0xFF7EE787);
+                tv.setTextSize(19);
+                tv.setTypeface(Typeface.DEFAULT_BOLD);
+            } else {
+                tv.setTextColor(0x99FFFFFF);
+                tv.setTextSize(16);
+                tv.setTypeface(Typeface.DEFAULT);
+            }
+            return tv;
         }
     }
 
@@ -781,6 +933,8 @@ public class MainActivity extends Activity implements PlayerService.Listener {
     }
 
     private void closeOverlay() {
+        lyricsListView = null;
+        lyricsAdapter = null;
         overlay.removeAllViews();
         overlay.setVisibility(View.GONE);
         refreshPlayer();
