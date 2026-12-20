@@ -15,6 +15,10 @@ import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.media.MediaMetadata;
 import android.media.MediaPlayer;
+import android.media.audiofx.BassBoost;
+import android.media.audiofx.Equalizer;
+import android.media.audiofx.LoudnessEnhancer;
+import android.media.audiofx.Virtualizer;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
 import android.os.Binder;
@@ -58,6 +62,10 @@ public class PlayerService extends Service {
 
     private final IBinder binder = new LocalBinder();
     private MediaPlayer player;
+    private Virtualizer virtualizer;
+    private Equalizer equalizer;
+    private BassBoost bassBoost;
+    private LoudnessEnhancer loudness;
     private MediaSession session;
     private AudioManager audioManager;
     private AudioFocusRequest focusRequest;
@@ -131,6 +139,8 @@ public class PlayerService extends Service {
             .setOnAudioFocusChangeListener(focusListener)
             .build();
 
+        initEffects();
+
         session = new MediaSession(this, "LocalMusic");
         session.setCallback(new MediaSession.Callback() {
             @Override public void onPlay() { resume(); }
@@ -173,6 +183,7 @@ public class PlayerService extends Service {
         saveState();
         try { unregisterReceiver(noisyReceiver); } catch (Exception ignored) {}
         if (session != null) { session.setActive(false); session.release(); }
+        releaseEffects();
         if (player != null) { player.release(); player = null; }
         super.onDestroy();
     }
@@ -368,6 +379,106 @@ public class PlayerService extends Service {
     private void onCompletion() {
         playing = false;
         next(false);
+    }
+
+    // ---------- audio effects ----------
+    // System DSP effects on the player's audio session. Virtualizer is
+    // the 全景声 (virtual surround) effect: HRTF-style widening of plain
+    // stereo, best on headphones. Everything is off by default.
+    public static final String[] EQ_PRESET_NAMES =
+        {"关闭", "流行", "摇滚", "人声", "低音", "古典"};
+    // 5-band curves in millibels, low to high.
+    private static final short[][] EQ_CURVES = {
+        {0, 0, 0, 0, 0},
+        {400, 200, -200, 200, 400},      // 流行
+        {600, 300, -100, 300, 600},      // 摇滚
+        {-300, 100, 500, 400, 0},        // 人声
+        {800, 500, 0, -100, -200},       // 低音
+        {400, 200, 0, 200, 400},         // 古典
+    };
+
+    private void initEffects() {
+        int sessionId = player.getAudioSessionId();
+        try { virtualizer = new Virtualizer(0, sessionId); } catch (Exception ignored) {}
+        try { equalizer = new Equalizer(0, sessionId); } catch (Exception ignored) {}
+        try { bassBoost = new BassBoost(0, sessionId); } catch (Exception ignored) {}
+        try { loudness = new LoudnessEnhancer(sessionId); } catch (Exception ignored) {}
+        applyEffects();
+    }
+
+    private void releaseEffects() {
+        try { if (virtualizer != null) virtualizer.release(); } catch (Exception ignored) {}
+        try { if (equalizer != null) equalizer.release(); } catch (Exception ignored) {}
+        try { if (bassBoost != null) bassBoost.release(); } catch (Exception ignored) {}
+        try { if (loudness != null) loudness.release(); } catch (Exception ignored) {}
+        virtualizer = null; equalizer = null; bassBoost = null; loudness = null;
+    }
+
+    public boolean virtualizerAvailable() { return virtualizer != null; }
+
+    public void applyEffects() {
+        try {
+            if (virtualizer != null) {
+                int strength = prefs.fxVirtualizer();
+                if (strength > 0 && virtualizer.getStrengthSupported()) {
+                    virtualizer.setStrength((short) strength);
+                }
+                virtualizer.setEnabled(strength > 0);
+            }
+        } catch (Exception ignored) {}
+        try {
+            if (equalizer != null) {
+                int preset = prefs.fxEqPreset();
+                if (preset > 0 && preset < EQ_CURVES.length) {
+                    short bands = equalizer.getNumberOfBands();
+                    short[] range = equalizer.getBandLevelRange();
+                    for (short b = 0; b < bands; b++) {
+                        int idx = bands == 1 ? 2
+                            : Math.round(b * (EQ_CURVES[preset].length - 1f) / (bands - 1f));
+                        short level = EQ_CURVES[preset][idx];
+                        level = (short) Math.max(range[0], Math.min(range[1], level));
+                        equalizer.setBandLevel(b, level);
+                    }
+                }
+                equalizer.setEnabled(preset > 0);
+            }
+        } catch (Exception ignored) {}
+        try {
+            if (bassBoost != null) {
+                int strength = prefs.fxBass();
+                if (strength > 0 && bassBoost.getStrengthSupported()) {
+                    bassBoost.setStrength((short) strength);
+                }
+                bassBoost.setEnabled(strength > 0);
+            }
+        } catch (Exception ignored) {}
+        try {
+            if (loudness != null) {
+                loudness.setTargetGain(300); // +3 dB
+                loudness.setEnabled(prefs.fxLoudness());
+            }
+        } catch (Exception ignored) {}
+    }
+
+    public void setVirtualizerStrength(int strength) {
+        prefs.setFxVirtualizer(strength);
+        applyEffects();
+        notifyState();
+    }
+    public void setEqPreset(int preset) {
+        prefs.setFxEqPreset(preset);
+        applyEffects();
+        notifyState();
+    }
+    public void setBassStrength(int strength) {
+        prefs.setFxBass(strength);
+        applyEffects();
+        notifyState();
+    }
+    public void setLoudnessOn(boolean on) {
+        prefs.setFxLoudness(on);
+        applyEffects();
+        notifyState();
     }
 
     // ---------- sleep timer ----------

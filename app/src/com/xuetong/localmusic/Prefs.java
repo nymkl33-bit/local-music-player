@@ -80,6 +80,16 @@ public class Prefs {
     public String ignoredVersion() { return sp.getString("ignored_version", ""); }
     public void setIgnoredVersion(String v) { sp.edit().putString("ignored_version", v).apply(); }
 
+    // ---- audio effects (all off by default) ----
+    public int fxVirtualizer() { return sp.getInt("fx_virtualizer", 0); } // 0..1000
+    public void setFxVirtualizer(int v) { sp.edit().putInt("fx_virtualizer", v).apply(); }
+    public int fxEqPreset() { return sp.getInt("fx_eq_preset", 0); } // 0 = off
+    public void setFxEqPreset(int v) { sp.edit().putInt("fx_eq_preset", v).apply(); }
+    public int fxBass() { return sp.getInt("fx_bass", 0); } // 0..1000
+    public void setFxBass(int v) { sp.edit().putInt("fx_bass", v).apply(); }
+    public boolean fxLoudness() { return sp.getBoolean("fx_loudness", false); }
+    public void setFxLoudness(boolean v) { sp.edit().putBoolean("fx_loudness", v).apply(); }
+
     public int sortMode() { return sp.getInt("sort_mode", 0); }
     public void setSortMode(int v) { sp.edit().putInt("sort_mode", v).apply(); }
 }

@@ -374,6 +374,9 @@ public class MainActivity extends Activity implements PlayerService.Listener {
         modeButton = actionButton("顺序播放");
         modeButton.setOnClickListener(v -> cycleMode());
         actions.addView(modeButton);
+        TextView fxBtn = actionButton("全景声");
+        fxBtn.setOnClickListener(v -> showEffectsPage());
+        actions.addView(fxBtn);
         TextView sleepBtn = actionButton("定时关闭");
         sleepBtn.setOnClickListener(v -> showSleepDialog());
         actions.addView(sleepBtn);
@@ -1175,6 +1178,147 @@ public class MainActivity extends Activity implements PlayerService.Listener {
         }).start();
     }
 
+    // ---------------- effects page ----------------
+    private void showEffectsPage() {
+        ScrollView scroll = new ScrollView(this);
+        scroll.setBackgroundColor(0xF71E2129);
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setPadding(dp(20), dp(16), dp(20), dp(28));
+        scroll.addView(page);
+
+        LinearLayout head = new LinearLayout(this);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        TextView back = text("‹ 返回", 16, Color.WHITE, false);
+        back.setPadding(0, dp(8), dp(16), dp(8));
+        back.setOnClickListener(v -> closeOverlay());
+        head.addView(back);
+        head.addView(text("音效", 20, Color.WHITE, true));
+        page.addView(head);
+
+        TextView hint = text("戴耳机效果最明显。全部默认关闭，改动实时生效。",
+            13, 0x99FFFFFF, false);
+        hint.setPadding(0, dp(6), 0, 0);
+        page.addView(hint);
+
+        // 全景声 (virtual surround)
+        page.addView(sectionTitle("全景声"));
+        if (service != null && !service.virtualizerAvailable()) {
+            page.addView(text("这台设备不支持系统虚拟环绕音效", 14, 0xFFFFB86B, false));
+        }
+        TextView virtLabel = text("", 15, Color.WHITE, false);
+        page.addView(virtLabel);
+        SeekBar virtBar = new SeekBar(this);
+        virtBar.setMax(1000);
+        virtBar.setProgress(prefs.fxVirtualizer());
+        page.addView(virtBar);
+        Runnable virtText = () -> {
+            int v = prefs.fxVirtualizer();
+            virtLabel.setText(v == 0 ? "关闭" : "强度 " + (v / 10) + "%"
+                + (v <= 350 ? "（轻）" : v <= 700 ? "（中）" : "（强）"));
+        };
+        virtText.run();
+        virtBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar sb, int p, boolean fromUser) {
+                if (fromUser && service != null) {
+                    service.setVirtualizerStrength(p);
+                    virtText.run();
+                }
+            }
+            @Override public void onStartTrackingTouch(SeekBar sb) {}
+            @Override public void onStopTrackingTouch(SeekBar sb) {}
+        });
+        LinearLayout virtPresets = new LinearLayout(this);
+        String[][] vp = {{"关闭", "0"}, {"轻", "300"}, {"中", "600"}, {"强", "1000"}};
+        for (String[] item : vp) {
+            TextView chip = text(item[0], 14, Color.WHITE, false);
+            chip.setGravity(Gravity.CENTER);
+            chip.setPadding(dp(4), dp(10), dp(4), dp(10));
+            chip.setBackground(rounded(0x22FFFFFF, 12));
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+            clp.leftMargin = dp(4); clp.rightMargin = dp(4);
+            final int value = Integer.parseInt(item[1]);
+            chip.setOnClickListener(v -> {
+                if (service != null) service.setVirtualizerStrength(value);
+                virtBar.setProgress(value);
+                virtText.run();
+            });
+            virtPresets.addView(chip, clp);
+        }
+        page.addView(virtPresets);
+
+        // Equalizer presets
+        page.addView(sectionTitle("均衡器"));
+        LinearLayout eqRow1 = new LinearLayout(this);
+        LinearLayout eqRow2 = new LinearLayout(this);
+        for (int i = 0; i < PlayerService.EQ_PRESET_NAMES.length; i++) {
+            final int preset = i;
+            TextView chip = text(PlayerService.EQ_PRESET_NAMES[i], 14,
+                prefs.fxEqPreset() == i ? 0xFF7EE787 : Color.WHITE,
+                prefs.fxEqPreset() == i);
+            chip.setGravity(Gravity.CENTER);
+            chip.setPadding(dp(4), dp(12), dp(4), dp(12));
+            chip.setBackground(rounded(
+                prefs.fxEqPreset() == i ? 0xFF2E7D5B : 0x22FFFFFF, 12));
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+            clp.leftMargin = dp(4); clp.rightMargin = dp(4);
+            clp.bottomMargin = dp(8);
+            chip.setOnClickListener(v -> {
+                if (service != null) service.setEqPreset(preset);
+                showEffectsPage();
+            });
+            (i < 3 ? eqRow1 : eqRow2).addView(chip, clp);
+        }
+        page.addView(eqRow1);
+        page.addView(eqRow2);
+
+        // Bass boost
+        page.addView(sectionTitle("低音增强"));
+        TextView bassLabel = text("", 15, Color.WHITE, false);
+        page.addView(bassLabel);
+        SeekBar bassBar = new SeekBar(this);
+        bassBar.setMax(1000);
+        bassBar.setProgress(prefs.fxBass());
+        page.addView(bassBar);
+        Runnable bassText = () -> {
+            int v = prefs.fxBass();
+            bassLabel.setText(v == 0 ? "关闭" : "强度 " + (v / 10) + "%");
+        };
+        bassText.run();
+        bassBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar sb, int p, boolean fromUser) {
+                if (fromUser && service != null) {
+                    service.setBassStrength(p);
+                    bassText.run();
+                }
+            }
+            @Override public void onStartTrackingTouch(SeekBar sb) {}
+            @Override public void onStopTrackingTouch(SeekBar sb) {}
+        });
+
+        // Loudness
+        page.addView(sectionTitle("响度"));
+        LinearLayout loudRow = new LinearLayout(this);
+        loudRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout loudTexts = new LinearLayout(this);
+        loudTexts.setOrientation(LinearLayout.VERTICAL);
+        loudTexts.addView(text("响度增强", 16, Color.WHITE, false));
+        loudTexts.addView(text("整体 +3dB，小声录制的歌更清楚", 13, 0x99FFFFFF, false));
+        loudRow.addView(loudTexts, new LinearLayout.LayoutParams(0,
+            ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        Switch loudSwitch = new Switch(this);
+        loudSwitch.setChecked(prefs.fxLoudness());
+        loudSwitch.setOnCheckedChangeListener((b, checked) -> {
+            if (service != null) service.setLoudnessOn(checked);
+        });
+        loudRow.addView(loudSwitch);
+        page.addView(loudRow);
+
+        showOverlay(scroll);
+    }
+
     // ---------------- settings / 我的 ----------------
     private void showSettingsPage() {
         ScrollView scroll = new ScrollView(this);
@@ -1267,6 +1411,9 @@ public class MainActivity extends Activity implements PlayerService.Listener {
         page.addView(updateInfo);
 
         page.addView(sectionTitle("其他"));
+        page.addView(settingRow("音效（全景声/均衡器）",
+            prefs.fxVirtualizer() > 0 ? "全景声 " + (prefs.fxVirtualizer() / 10) + "%" : "已关闭",
+            this::showEffectsPage));
         page.addView(settingRow("定时关闭", service != null && service.sleepRemainingMs() > 0
             ? "还剩 " + (service.sleepRemainingMs() / 60000 + 1) + " 分钟" : "未开启",
             this::showSleepDialog));
