@@ -27,6 +27,7 @@ import android.text.TextUtils;
 import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.MotionEvent;
+import android.view.VelocityTracker;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
@@ -108,7 +109,7 @@ public class MainActivity extends Activity implements PlayerService.Listener {
         // Automatic update check on launch (throttled to once an hour).
         handler.postDelayed(() -> {
             if (prefs.autoUpdate()
-                    && System.currentTimeMillis() - prefs.lastUpdateCheck() > 3600_000L) {
+                    && System.currentTimeMillis() - prefs.lastUpdateCheck() > 600_000L) {
                 UpdateManager.check(this, false);
             }
         }, 1500);
@@ -479,6 +480,102 @@ public class MainActivity extends Activity implements PlayerService.Listener {
         root.setBackground(g);
     }
 
+    // ---- full-screen swipe up/down to switch songs (like the video feed) ----
+    private float swipeDownX, swipeDownY;
+    private boolean swipeTracking = false;
+    private boolean swipeIntercepted = false;
+    private VelocityTracker swipeVelocity;
+
+    @Override public boolean dispatchTouchEvent(MotionEvent e) {
+        switch (e.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                swipeDownX = e.getX();
+                swipeDownY = e.getY();
+                swipeIntercepted = false;
+                // Only on the player page, and not starting on the
+                // progress bar / bottom bar area.
+                swipeTracking = overlay.getChildCount() == 0
+                    && root.getHeight() > 0
+                    && swipeDownY < root.getHeight() - dp(160);
+                if (swipeVelocity != null) swipeVelocity.recycle();
+                swipeVelocity = VelocityTracker.obtain();
+                swipeVelocity.addMovement(e);
+                break;
+            case MotionEvent.ACTION_MOVE:
+                if (swipeVelocity != null) swipeVelocity.addMovement(e);
+                if (swipeTracking) {
+                    float dx = e.getX() - swipeDownX;
+                    float dy = e.getY() - swipeDownY;
+                    if (!swipeIntercepted
+                            && Math.abs(dy) > dp(28) && Math.abs(dy) > Math.abs(dx)) {
+                        swipeIntercepted = true;
+                        MotionEvent cancel = MotionEvent.obtain(e);
+                        cancel.setAction(MotionEvent.ACTION_CANCEL);
+                        super.dispatchTouchEvent(cancel);
+                        cancel.recycle();
+                    }
+                    if (swipeIntercepted) {
+                        playerPage.setTranslationY(dy * 0.55f);
+                        return true;
+                    }
+                }
+                break;
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_CANCEL:
+                if (swipeIntercepted) {
+                    float dy = e.getY() - swipeDownY;
+                    float vy = 0;
+                    if (swipeVelocity != null) {
+                        swipeVelocity.computeCurrentVelocity(1000);
+                        vy = swipeVelocity.getYVelocity();
+                    }
+                    boolean toNext = dy < -dp(80) || vy < -900;
+                    boolean toPrev = dy > dp(80) || vy > 900;
+                    if (e.getActionMasked() == MotionEvent.ACTION_UP
+                            && (toNext || toPrev)
+                            && service != null && !service.queue().isEmpty()) {
+                        animateSwitch(toNext);
+                    } else {
+                        playerPage.animate().translationY(0).alpha(1f)
+                            .setDuration(180).start();
+                    }
+                    swipeIntercepted = false;
+                    swipeTracking = false;
+                    if (swipeVelocity != null) {
+                        swipeVelocity.recycle();
+                        swipeVelocity = null;
+                    }
+                    return true;
+                }
+                swipeTracking = false;
+                if (swipeVelocity != null) {
+                    swipeVelocity.recycle();
+                    swipeVelocity = null;
+                }
+                break;
+        }
+        return super.dispatchTouchEvent(e);
+    }
+
+    private void animateSwitch(boolean toNext) {
+        float out = (toNext ? -1 : 1) * root.getHeight() * 0.28f;
+        playerPage.animate()
+            .translationY(out)
+            .alpha(0f)
+            .setDuration(150)
+            .withEndAction(() -> {
+                if (service != null) {
+                    if (toNext) service.next(true); else service.previous();
+                }
+                playerPage.setTranslationY(toNext ? dp(70) : -dp(70));
+                playerPage.animate().translationY(0).alpha(1f)
+                    .setDuration(220).start();
+            })
+            .start();
+    }
+
+    /** Tap cover = play/pause, double-tap = favorite. Swipes are handled
+     *  full-screen in dispatchTouchEvent. */
     private class SwipeListener implements View.OnTouchListener {
         private float startY, startX;
         private long lastTap = 0;
@@ -490,11 +587,7 @@ public class MainActivity extends Activity implements PlayerService.Listener {
                 case MotionEvent.ACTION_UP:
                     float dy = e.getY() - startY;
                     float dx = e.getX() - startX;
-                    if (Math.abs(dy) > dp(70) && Math.abs(dy) > Math.abs(dx)) {
-                        if (service != null) {
-                            if (dy < 0) service.next(true); else service.previous();
-                        }
-                    } else if (Math.abs(dx) < dp(24) && Math.abs(dy) < dp(24)) {
+                    if (Math.abs(dx) < dp(24) && Math.abs(dy) < dp(24)) {
                         long now = System.currentTimeMillis();
                         if (now - lastTap < 320) {
                             toggleFavoriteCurrent();
