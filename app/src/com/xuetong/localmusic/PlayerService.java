@@ -49,6 +49,7 @@ public class PlayerService extends Service {
     public interface Listener {
         void onStateChanged();
         void onSongChanged(Song song);
+        void onError(String message);
     }
 
     public class LocalBinder extends Binder {
@@ -69,6 +70,7 @@ public class PlayerService extends Service {
     private boolean prepared = false;
     private boolean playing = false;
     private boolean resumeOnFocusGain = false;
+    private boolean hasFocus = false;
     private Bitmap currentArt;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private Runnable sleepRunnable;
@@ -94,9 +96,40 @@ public class PlayerService extends Service {
         player.setOnCompletionListener(mp -> onCompletion());
         player.setOnErrorListener((mp, what, extra) -> {
             playing = false; prepared = false;
+            Song s = current();
+            if (listener != null) {
+                listener.onError("播放失败：" + (s == null ? "" : s.displayTitle()));
+            }
             notifyState();
             return true;
         });
+
+        // One focus request for the life of the service. Creating a new
+        // request on every play makes Android send AUDIOFOCUS_LOSS to the
+        // previous listener, which paused the song we just switched to.
+        AudioManager.OnAudioFocusChangeListener focusListener = change -> {
+            if (change == AudioManager.AUDIOFOCUS_LOSS) {
+                hasFocus = false;
+                resumeOnFocusGain = false;
+                if (playing) pause();
+            } else if (change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+                hasFocus = false;
+                resumeOnFocusGain = playing;
+                if (playing) pause();
+            } else if (change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK) {
+                try { player.setVolume(0.3f, 0.3f); } catch (Exception ignored) {}
+            } else if (change == AudioManager.AUDIOFOCUS_GAIN) {
+                hasFocus = true;
+                try { player.setVolume(1f, 1f); } catch (Exception ignored) {}
+                if (resumeOnFocusGain) { resumeOnFocusGain = false; resume(); }
+            }
+        };
+        focusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+            .setAudioAttributes(new AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
+            .setOnAudioFocusChangeListener(focusListener)
+            .build();
 
         session = new MediaSession(this, "LocalMusic");
         session.setCallback(new MediaSession.Callback() {
@@ -211,8 +244,11 @@ public class PlayerService extends Service {
             if (seekMs > 0) player.seekTo(seekMs);
         } catch (Exception e) {
             playing = false;
+            if (listener != null) {
+                listener.onError("这首歌打不开：" + song.displayTitle());
+                listener.onSongChanged(song);
+            }
             notifyState();
-            if (listener != null) listener.onSongChanged(song);
             return;
         }
         prefs.addRecent(song.key());
@@ -249,8 +285,14 @@ public class PlayerService extends Service {
     }
 
     private void startPlayback() {
-        if (!requestFocus()) return;
-        try { player.start(); playing = true; } catch (Exception e) { playing = false; }
+        requestFocus(); // best effort; the user asked to play, so play anyway
+        try { player.start(); playing = true; } catch (Exception e) {
+            playing = false;
+            Song s = current();
+            if (listener != null) {
+                listener.onError("播放失败：" + (s == null ? "" : s.displayTitle()));
+            }
+        }
         updateNotification();
         updateSessionState();
     }
@@ -344,26 +386,11 @@ public class PlayerService extends Service {
 
     // ---------- audio focus ----------
     private boolean requestFocus() {
-        if (audioManager == null) return true;
-        AudioManager.OnAudioFocusChangeListener l = change -> {
-            if (change == AudioManager.AUDIOFOCUS_LOSS
-                || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
-                resumeOnFocusGain = playing && change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT;
-                if (playing) pause();
-            } else if (change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK) {
-                try { player.setVolume(0.3f, 0.3f); } catch (Exception ignored) {}
-            } else if (change == AudioManager.AUDIOFOCUS_GAIN) {
-                try { player.setVolume(1f, 1f); } catch (Exception ignored) {}
-                if (resumeOnFocusGain) { resumeOnFocusGain = false; resume(); }
-            }
-        };
-        focusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-            .setAudioAttributes(new AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_MEDIA)
-                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
-            .setOnAudioFocusChangeListener(l)
-            .build();
-        return audioManager.requestAudioFocus(focusRequest) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
+        if (audioManager == null || focusRequest == null) return true;
+        if (hasFocus) return true;
+        int result = audioManager.requestAudioFocus(focusRequest);
+        hasFocus = result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
+        return hasFocus;
     }
 
     // ---------- session + notification ----------

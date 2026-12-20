@@ -2,13 +2,19 @@ package com.xuetong.localmusic;
 
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.app.ProgressDialog;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.net.Uri;
 import android.os.Build;
 import android.provider.Settings;
+import android.view.Gravity;
+import android.view.ViewGroup;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.TextView;
 import android.widget.Toast;
+
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -212,13 +218,45 @@ public class UpdateManager {
             return;
         }
 
-        ProgressDialog progress = new ProgressDialog(activity);
-        progress.setTitle("正在下载更新");
-        progress.setMessage(name == null ? "update.apk" : name);
-        progress.setProgressStyle(ProgressDialog.STYLE_HORIZONTAL);
-        progress.setMax(100);
-        progress.setCancelable(false);
-        progress.show();
+        // Progress dialog with real numbers: percent, bytes, speed, source.
+        int pad = (int) (20 * activity.getResources().getDisplayMetrics().density);
+        LinearLayout box = new LinearLayout(activity);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(pad, pad / 2, pad, 0);
+        TextView status = new TextView(activity);
+        status.setText("正在连接…");
+        status.setTextSize(14);
+        box.addView(status);
+        ProgressBar bar = new ProgressBar(activity, null,
+            android.R.attr.progressBarStyleHorizontal);
+        bar.setMax(100);
+        bar.setIndeterminate(true);
+        LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        barLp.topMargin = pad / 2;
+        box.addView(bar, barLp);
+        TextView detail = new TextView(activity);
+        detail.setTextSize(13);
+        detail.setGravity(Gravity.END);
+        box.addView(detail);
+
+        AtomicBoolean cancelled = new AtomicBoolean(false);
+        AlertDialog dialog = new AlertDialog.Builder(activity)
+            .setTitle("正在下载更新")
+            .setView(box)
+            .setCancelable(false)
+            .setNegativeButton("取消下载", (d, w) -> cancelled.set(true))
+            .show();
+
+        // GitHub direct downloads are often slow or stalled from mainland
+        // networks, so try a mirror first and fall back to direct. The
+        // downloaded file is size-checked here and signature-checked by
+        // the system installer, so a mirror cannot tamper with it.
+        String[][] attempts = {
+            {"加速线路", "https://gh-proxy.com/" + url},
+            {"GitHub 直连", url},
+            {"备用线路", "https://ghfast.top/" + url},
+        };
 
         new Thread(() -> {
             String error = null;
@@ -229,44 +267,92 @@ public class UpdateManager {
                 String safeName = name == null ? "update.apk" : new File(name).getName();
                 outFile = new File(dir, safeName);
 
-                HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
-                conn.setConnectTimeout(15000);
-                conn.setReadTimeout(60000);
-                conn.setRequestProperty("User-Agent", "LocalMusic-Android-Updater");
-                conn.setInstanceFollowRedirects(true);
-                if (conn.getResponseCode() != 200) {
-                    throw new Exception("下载失败，服务器返回 " + conn.getResponseCode());
-                }
-                long total = conn.getContentLengthLong();
-                if (total <= 0) total = expectedSize;
-                long done = 0;
-                try (InputStream in = conn.getInputStream();
-                     FileOutputStream out = new FileOutputStream(outFile)) {
-                    byte[] buf = new byte[64 * 1024];
-                    int n;
-                    while ((n = in.read(buf)) > 0) {
-                        out.write(buf, 0, n);
-                        done += n;
-                        if (total > 0) {
-                            int pct = (int) (done * 100 / total);
-                            activity.runOnUiThread(() -> progress.setProgress(pct));
-                        }
+                boolean done = false;
+                for (String[] attempt : attempts) {
+                    if (cancelled.get()) break;
+                    String label = attempt[0];
+                    activity.runOnUiThread(() -> {
+                        status.setText("正在连接（" + label + "）…");
+                        bar.setIndeterminate(true);
+                        detail.setText("");
+                    });
+                    try {
+                        downloadOnce(activity, attempt[1], outFile, expectedSize,
+                            cancelled, status, bar, detail, label);
+                        done = true;
+                        break;
+                    } catch (Exception e) {
+                        error = friendlyError(e);
+                        // try the next route
                     }
                 }
-                if (expectedSize > 0 && outFile.length() != expectedSize) {
-                    throw new Exception("文件大小对不上，下载可能不完整，请重试");
+                if (!done && !cancelled.get() && error == null) {
+                    error = "下载失败，请检查网络后重试";
                 }
             } catch (Exception e) {
                 error = friendlyError(e);
             }
             final File apk = outFile;
-            final String err = error;
+            final String err = cancelled.get() ? "已取消下载" : error;
             activity.runOnUiThread(() -> {
-                progress.dismiss();
+                dialog.dismiss();
                 if (err != null) { toast(activity, err); return; }
                 install(activity, apk);
             });
         }).start();
+    }
+
+    private static void downloadOnce(Activity activity, String url, File outFile,
+            long expectedSize, AtomicBoolean cancelled, TextView status,
+            ProgressBar bar, TextView detail, String label) throws Exception {
+        HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
+        conn.setConnectTimeout(8000);
+        conn.setReadTimeout(8000); // stalled route -> fail fast, try next
+        conn.setRequestProperty("User-Agent", "LocalMusic-Android-Updater");
+        conn.setInstanceFollowRedirects(true);
+        if (conn.getResponseCode() != 200) {
+            throw new Exception(label + "返回 " + conn.getResponseCode());
+        }
+        long total = conn.getContentLengthLong();
+        if (total <= 0) total = expectedSize;
+        long done = 0;
+        long startMs = System.currentTimeMillis();
+        long lastUiMs = 0;
+        try (InputStream in = conn.getInputStream();
+             FileOutputStream out = new FileOutputStream(outFile)) {
+            byte[] buf = new byte[32 * 1024];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                if (cancelled.get()) throw new Exception("已取消下载");
+                out.write(buf, 0, n);
+                done += n;
+                long now = System.currentTimeMillis();
+                if (now - lastUiMs > 100 || done == total) {
+                    lastUiMs = now;
+                    final long d = done, t = total;
+                    final double secs = Math.max(0.1, (now - startMs) / 1000.0);
+                    activity.runOnUiThread(() -> {
+                        int pct = t > 0 ? (int) (d * 100 / t) : 0;
+                        bar.setIndeterminate(false);
+                        bar.setProgress(pct);
+                        status.setText("下载中（" + label + "）" + pct + "%");
+                        detail.setText(fmtBytes(d) + " / " + fmtBytes(t)
+                            + " · " + fmtBytes((long) (d / secs)) + "/s");
+                    });
+                }
+            }
+        } finally {
+            conn.disconnect();
+        }
+        if (expectedSize > 0 && outFile.length() != expectedSize) {
+            throw new Exception("文件大小对不上，下载可能不完整");
+        }
+    }
+
+    private static String fmtBytes(long bytes) {
+        if (bytes < 1024) return bytes + " B";
+        if (bytes < 1024 * 1024) return (bytes / 1024) + " KB";
+        return String.format("%.1f MB", bytes / 1024.0 / 1024.0);
     }
 
     private static void install(Activity activity, File apk) {

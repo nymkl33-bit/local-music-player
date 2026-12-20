@@ -612,6 +612,9 @@ public class MainActivity extends Activity implements PlayerService.Listener {
 
     @Override public void onStateChanged() { runOnUiThread(this::refreshPlayer); }
     @Override public void onSongChanged(Song song) { runOnUiThread(this::refreshPlayer); }
+    @Override public void onError(String message) {
+        runOnUiThread(() -> { toast(message); refreshPlayer(); });
+    }
 
     private final Runnable progressTick = new Runnable() {
         @Override public void run() {
