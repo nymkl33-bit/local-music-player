@@ -79,7 +79,7 @@ public class MainActivity extends Activity implements PlayerService.Listener {
     private LinearLayout playerPage;
     private ImageView coverView;
     private TextView coverPlaceholder;
-    private TextView albumLine, formatLine, titleView, artistView;
+    private TextView albumLine, formatLine, nextLyricLine, titleView, artistView;
     private TextView tagLocal, tagFormat, favButton, modeButton;
     private SeekBar seekBar;
     private TextView posLabel, durLabel, playButton, queueHint;
@@ -323,24 +323,19 @@ public class MainActivity extends Activity implements PlayerService.Listener {
                 outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), dp(18));
             }
         });
-        coverWrap.addView(coverView, new FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        coverPlaceholder = text("♪", 92, 0xAAFFFFFF, false);
+        int coverSize = (int) Math.min(
+            getResources().getDisplayMetrics().widthPixels * 0.76,
+            getResources().getDisplayMetrics().heightPixels * 0.42);
+        FrameLayout.LayoutParams coverViewLp =
+            new FrameLayout.LayoutParams(coverSize, coverSize);
+        coverViewLp.gravity = Gravity.CENTER;
+        coverWrap.addView(coverView, coverViewLp);
+        coverPlaceholder = text("♪", 72, 0xAAFFFFFF, false);
         coverPlaceholder.setGravity(Gravity.CENTER);
-        coverWrap.addView(coverPlaceholder, new FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        TextView prevBtn = circleButton("◀◀", 15);
-        FrameLayout.LayoutParams prevLp = new FrameLayout.LayoutParams(dp(48), dp(48));
-        prevLp.gravity = Gravity.BOTTOM | Gravity.START;
-        prevLp.setMargins(dp(12), 0, 0, dp(12));
-        prevBtn.setOnClickListener(v -> { if (service != null) service.previous(); });
-        coverWrap.addView(prevBtn, prevLp);
-        TextView nextBtn = circleButton("▶▶", 15);
-        FrameLayout.LayoutParams nextLp = new FrameLayout.LayoutParams(dp(48), dp(48));
-        nextLp.gravity = Gravity.BOTTOM | Gravity.END;
-        nextLp.setMargins(0, 0, dp(12), dp(12));
-        nextBtn.setOnClickListener(v -> { if (service != null) service.next(true); });
-        coverWrap.addView(nextBtn, nextLp);
+        FrameLayout.LayoutParams placeholderLp =
+            new FrameLayout.LayoutParams(coverSize, coverSize);
+        placeholderLp.gravity = Gravity.CENTER;
+        coverWrap.addView(coverPlaceholder, placeholderLp);
         coverWrap.setOnTouchListener(new SwipeListener());
         playerPage.addView(coverWrap, coverLp);
 
@@ -351,8 +346,14 @@ public class MainActivity extends Activity implements PlayerService.Listener {
         formatLine.setEllipsize(TextUtils.TruncateAt.END);
         formatLine.setPadding(0, dp(2), 0, dp(2));
         formatLine.setOnClickListener(v -> showLyricsPage());
+        nextLyricLine = text("", 13, 0x77FFFFFF, false);
+        nextLyricLine.setSingleLine(true);
+        nextLyricLine.setEllipsize(TextUtils.TruncateAt.END);
+        nextLyricLine.setMinHeight(dp(20));
+        nextLyricLine.setOnClickListener(v -> showLyricsPage());
         playerPage.addView(albumLine);
         playerPage.addView(formatLine);
+        playerPage.addView(nextLyricLine);
 
         // Title + tags
         LinearLayout titleRow = new LinearLayout(this);
@@ -661,8 +662,6 @@ public class MainActivity extends Activity implements PlayerService.Listener {
         titleView.setText(song.displayTitle());
         artistView.setText(song.displayArtist());
         albumLine.setText("专辑：" + song.displayAlbum());
-        String folder = song.folder == null ? "" : song.folder;
-        formatLine.setText("本地文件" + (folder.isEmpty() ? "" : " · " + folder));
         tagFormat.setText(song.formatTag());
         boolean fav = prefs.isFavorite(song.key());
         favButton.setText(fav ? "♥ 已收藏" : "♡ 收藏");
@@ -679,6 +678,7 @@ public class MainActivity extends Activity implements PlayerService.Listener {
             loadCover(song);
             loadLyrics(song);
         }
+        lastLyricIndex = -2;
         updateLyricLine();
     }
 
@@ -713,16 +713,26 @@ public class MainActivity extends Activity implements PlayerService.Listener {
             : Lyrics.currentIndex(currentLyrics, service.positionMs());
         if (idx == lastLyricIndex) return;
         lastLyricIndex = idx;
-        if (idx >= 0 && !currentLyrics.get(idx).text.isEmpty()) {
-            formatLine.setText(currentLyrics.get(idx).text);
+        String nextText = "";
+        for (int i = idx + 1; i < currentLyrics.size(); i++) {
+            if (!currentLyrics.get(i).text.isEmpty()) {
+                nextText = currentLyrics.get(i).text;
+                break;
+            }
+        }
+        if (idx >= 0) {
+            String cur = currentLyrics.get(idx).text;
+            formatLine.setText(cur.isEmpty() ? "♪" : cur);
             formatLine.setTextColor(0xFF7EE787);
         } else if (service != null && service.current() != null) {
             Song song = service.current();
-            String folder = song.folder.isEmpty() ? "本地文件" : song.folder;
+            String folder = song.folder == null || song.folder.isEmpty()
+                ? "本地文件" : song.folder;
             formatLine.setText(folder + " · " + song.formatTag()
                 + (currentLyrics.isEmpty() ? "" : " · 点这里看歌词"));
             formatLine.setTextColor(0x99FFFFFF);
         }
+        if (nextLyricLine != null) nextLyricLine.setText(nextText);
         if (lyricsAdapter != null && lyricsListView != null) {
             lyricsAdapter.setCurrent(idx);
             if (idx >= 0) {
